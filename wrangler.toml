@@ -1,0 +1,21 @@
+name = "soc-pipeline"
+main = "src/index.js"
+compatibility_date = "2026-08-01"
+workers_dev = true
+preview_urls = false
+
+# Keeps ADMIN_PASSWORD (and later network tokens) when the code is redeployed.
+keep_vars = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "soc-pipeline"
+database_id = "9c9274f7-9a9d-402e-b997-8515470b9467"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "soc-pipeline-media"
+
+[observability]
+enabled = true
