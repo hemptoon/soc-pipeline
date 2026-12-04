@@ -248,21 +248,49 @@ async function runLocked(env, now, meta, x, ready) {
       if (s.last_try && now - Date.parse(s.last_try) < RETRY_MIN * 60000) continue;
       if (last[post.brand + net] && now - last[post.brand + net] < SPACING_H * 3600000) continue;
       // one publish per run keeps every run small
-      try {
-        const r = net === 'x' ? await publishX(env, post, x) : await publishMeta(env, post, net, meta);
-        pub[net] = { id: r.id, url: r.url, at: new Date(now).toISOString() };
-      } catch (e) {
-        pub[net] = { ...s, tries: (s.tries || 0) + 1, last_try: new Date(now).toISOString(), error: String(e.message || e).slice(0, 300) };
-      }
-      const done = nets.filter(n => n !== 'li').every(n => pub[n] && pub[n].id);
-      const failed = nets.some(n => pub[n] && !pub[n].id && (pub[n].tries || 0) >= MAX_TRIES);
-      const status = done ? 'published' : failed ? 'error' : post.status === 'error' ? 'approved' : post.status;
-      await env.DB.prepare("UPDATE posts SET published = ?, status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?")
-        .bind(JSON.stringify(pub), status, post.id).run();
-      return { post: post.id, net, result: pub[net] };
+      await publishOne(env, post, net, meta, x, now);
+      return { post: post.id, net };
     }
   }
   return { idle: true };
+}
+
+async function publishOne(env, post, net, meta, x, now) {
+  const pub = JSON.parse(post.published || '{}');
+  const nets = JSON.parse(post.networks || '[]');
+  const s = pub[net] || {};
+  try {
+    const r = net === 'x' ? await publishX(env, post, x) : await publishMeta(env, post, net, meta);
+    pub[net] = { id: r.id, url: r.url, at: new Date(now).toISOString() };
+  } catch (e) {
+    pub[net] = { ...s, tries: (s.tries || 0) + 1, last_try: new Date(now).toISOString(), error: String(e.message || e).slice(0, 300) };
+  }
+  const done = nets.filter(n => n !== 'li').every(n => pub[n] && pub[n].id);
+  const failed = nets.some(n => pub[n] && !pub[n].id && (pub[n].tries || 0) >= MAX_TRIES);
+  const status = done ? 'published' : failed ? 'error' : post.status === 'error' ? 'approved' : post.status;
+  await env.DB.prepare("UPDATE posts SET published = ?, status = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?")
+    .bind(JSON.stringify(pub), status, post.id).run();
+  return pub[net];
+}
+
+// «Выложить сейчас» on a card: one approved post to one network, now, whatever the slot and the switch say
+async function publishNow(env, id, net) {
+  const post = await env.DB.prepare("SELECT * FROM posts WHERE id = ? AND status IN ('approved','error')").bind(id).first();
+  if (!post) return 'Пост не одобрен или уже вышел.';
+  if (!JSON.parse(post.networks || '[]').includes(net) || net === 'li') return 'Эта сеть не для этого поста.';
+  const pub = JSON.parse(post.published || '{}');
+  if (pub[net] && pub[net].id) return 'Уже вышел в ' + NETS[net] + '.';
+  const meta = await getSecret(env, 'meta_conn'), x = await getSecret(env, 'x_conn');
+  if ((net === 'x' && !(x && x[post.brand])) || (net !== 'x' && !(meta && meta.brands[post.brand]))) return NETS[net] + ' ' + BRANDS[post.brand] + ' не подключён.';
+  const now = Date.now();
+  const lock = await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('sched_lock', ?1, strftime('%Y-%m-%dT%H:%M:%SZ','now')) " +
+    "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at WHERE CAST(settings.value AS INTEGER) < ?2")
+    .bind(String(now), now - 10 * 60000).run();
+  if (!lock.meta || lock.meta.changes !== 1) return 'Сейчас идёт другая публикация, попробуй через минуту.';
+  try {
+    const r = await publishOne(env, post, net, meta, x, now);
+    return r.id ? 'Вышел в ' + NETS[net] + '.' : NETS[net] + ': ' + r.error;
+  } finally { await delSetting(env, 'sched_lock'); }
 }
 
 // ---------- connections page + OAuth flows ----------
@@ -397,6 +425,11 @@ export async function handleConnect(req, env, url) {
       return connectionsPage(env, url, 'X ' + BRANDS[pend.brand] + ' подключён: @' + q.get('screen_name') + '. Проверь, что это нужный аккаунт.');
     } catch (e) { return connectionsPage(env, url, 'X: ' + e.message); }
   }
+  if (req.method === 'POST' && p === '/connect/publish-now') {
+    const f = await req.formData();
+    const msg = await publishNow(env, String(f.get('id') || ''), String(f.get('net') || ''));
+    return redirect('/?s=all&m=' + encodeURIComponent(msg) + '#' + encodeURIComponent(String(f.get('id') || '')));
+  }
   if (p === '/connect') return connectionsPage(env, url);
   return text('Не найдено', 404);
 }
@@ -410,6 +443,8 @@ export function netChips(post) {
     if (s.id) return `<a class="chipn ok" href="${esc(s.url || '#')}" target="_blank" rel="noopener">${NETS[n]} ✓</a>`;
     if (s.error) return `<span class="chipn bad" title="${esc(s.error)}">${NETS[n]}: ${esc(s.error.slice(0, 60))}${(s.tries || 0) >= MAX_TRIES ? ' (остановлено)' : ''}</span>`;
     if (n === 'li') return `<span class="chipn">${NETS[n]}: ждёт API</span>`;
+    if (post.status === 'approved' || post.status === 'error')
+      return `<form method="post" action="/connect/publish-now" class="pn"><input type="hidden" name="id" value="${esc(post.id)}"><input type="hidden" name="net" value="${n}"><button type="submit" class="chipn">Выложить сейчас: ${NETS[n]}</button></form>`;
     return '';
   }).join('');
 }

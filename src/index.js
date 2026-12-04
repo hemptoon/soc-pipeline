@@ -177,6 +177,7 @@ async function reviewPage(env, url) {
   <p class="note">Галочка — пост одобрен. Комментарий без галочки — нужна правка. Одобренные посты выходят в своё время, когда сети подключены и публикация включена.</p></div>
   <span class="out"><a href="/connect">Подключения</a> · <a href="/logout">Выйти</a></span>
 </header>
+${url.searchParams.get('m') ? `<p class="flash">${esc(url.searchParams.get('m'))}</p>` : ''}
 <nav class="tabs">${tab('open', 'Ждут ответа')}${tab('changes', 'Нужна правка')}${tab('approved', 'Одобрено')}${tab('published', 'Опубликовано')}${tab('all', 'Все')}</nav>
 <nav class="tabs">${btab('all', 'Оба бренда')}${btab('bv', 'BlokVolt')}${btab('evo', 'Evolako')}
   ${rows.some(r => r.status !== 'published') ? '<button type="button" class="chip sm" id="checkAll">Отметить все на экране</button>' : ''}</nav>
@@ -200,7 +201,7 @@ function card(r) {
   }).join('');
   const img = (k, cls, alt) => k ? `<a href="/m/${esc(k)}" target="_blank" rel="noopener" class="${cls}"><img src="/m/${esc(k)}" alt="${esc(alt || '')}" loading="lazy"></a>` : '';
   return `
-<article class="card st-${esc(r.status)}" data-id="${esc(r.id)}" data-status="${esc(r.status)}">
+<article id="${esc(r.id)}" class="card st-${esc(r.status)}" data-id="${esc(r.id)}" data-status="${esc(r.status)}">
   <div class="imgs">${img(r.img_feed, 'feed', r.alt_feed)}${img(r.img_wide, 'wide', r.alt_wide)}</div>
   <div class="info">
     <div class="meta"><span class="brand b-${esc(r.brand)}">${BRANDS[r.brand] || esc(r.brand)}</span>
@@ -259,12 +260,13 @@ textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1p
 .empty{color:var(--mute);text-align:center;padding:48px 0}
 .card.one{display:block}.card.one h2{margin-top:0}.card ul{padding-left:20px}
 .pill{font-size:13px;font-weight:600;border-radius:999px;padding:2px 10px;background:var(--line);vertical-align:middle}.pill.on{background:var(--ok);color:#fff}
-.flash{background:var(--card);border:1px solid var(--blue);border-radius:12px;padding:12px 16px}
+.flash{max-width:1180px;margin:8px auto;background:var(--card);border:1px solid var(--blue);border-radius:12px;padding:12px 16px}
 .grid{display:grid;gap:10px;max-width:520px;margin:12px 0}.grid label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
 .grid input{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 .grid button,.card.one form button,.btn{justify-self:start;font:inherit;font-weight:700;border:0;border-radius:999px;padding:9px 18px;background:var(--blue);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
 .warn{color:var(--warn)}code{font-size:13px;word-break:break-all}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chipn{font-size:13px;border-radius:8px;padding:2px 8px;background:var(--bg);color:var(--mute);text-decoration:none}
+.pn{display:inline}.pn button{border:1px solid var(--line);cursor:pointer;font:inherit;font-size:13px}
 .chipn.ok{background:var(--ok);color:#fff}.chipn.bad{background:var(--warn);color:#fff}
 .box{max-width:380px;margin:12vh auto;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px}
 .box input{width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin:12px 0}
