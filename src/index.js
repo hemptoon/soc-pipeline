@@ -1,19 +1,24 @@
 // soc-pipeline: closed review page for Evolako and BlokVolt social posts + public media for the networks.
 // Login: password from the Worker secret ADMIN_PASSWORD (set from the GitHub secret of the same name).
-// Publishing to the networks is not connected yet; approved posts wait for it.
+// Publishing: src/publish.js (Instagram + Facebook via Meta, X; LinkedIn after the API approval), cron every 5 minutes.
+
+import { handleConnect, runScheduler, netChips } from './publish.js';
 
 const COOKIE = 'soc_s';
 const SESSION_DAYS = 30;
 const MAX_FAILS = 8;           // failed logins per IP ...
 const FAIL_WINDOW = 15 * 60;   // ... within 15 minutes
-const NETS = { ig: 'Instagram', fb: 'Facebook', x: 'X', li: 'LinkedIn' };
-const BRANDS = { bv: 'BlokVolt', evo: 'Evolako' };
+export const NETS = { ig: 'Instagram', fb: 'Facebook', x: 'X', li: 'LinkedIn' };
+export const BRANDS = { bv: 'BlokVolt', evo: 'Evolako' };
 const STATUS = {
   draft: 'Ждёт ответа', approved: 'Одобрено', changes: 'Нужна правка',
   published: 'Опубликовано', error: 'Ошибка',
 };
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runScheduler(env).then(r => console.log('scheduler', JSON.stringify(r))).catch(e => console.error('scheduler', e && e.stack || e)));
+  },
   async fetch(req, env) {
     try {
       return await route(req, env);
@@ -47,6 +52,10 @@ async function route(req, env) {
   }
 
   if (p === '/' && req.method === 'GET') return reviewPage(env, url);
+  if (p === '/connect' || p.startsWith('/connect/')) {
+    if (req.method === 'POST' && !sameOrigin(req, url)) return text('origin', 403);
+    return handleConnect(req, env, url);
+  }
   if (p === '/api/review' && req.method === 'POST') {
     if (!sameOrigin(req, url)) return json({ error: 'origin' }, 403);
     return saveReview(req, env);
@@ -112,10 +121,10 @@ async function login(req, env) {
   }
   const exp = now + SESSION_DAYS * 86400;
   const val = exp + '.' + await hmac(env.ADMIN_PASSWORD, 'session:' + exp);
-  return redirect('/', `${COOKIE}=${val}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Strict`);
+  return redirect('/', `${COOKIE}=${val}; Path=/; Max-Age=${SESSION_DAYS * 86400}; HttpOnly; Secure; SameSite=Lax`);
 }
 
-function clearCookie() { return `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict`; }
+function clearCookie() { return `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`; }
 
 function sameOrigin(req, url) {
   const o = req.headers.get('origin');
@@ -165,8 +174,8 @@ async function reviewPage(env, url) {
   const body = `
 <header class="top">
   <div class="ttl"><h1>Посты на согласование</h1>
-  <p class="note">Галочка — пост одобрен. Комментарий без галочки — нужна правка. Публикация в сети пока не подключена: одобренные посты ждут подключения Instagram и Facebook.</p></div>
-  <a class="out" href="/logout">Выйти</a>
+  <p class="note">Галочка — пост одобрен. Комментарий без галочки — нужна правка. Одобренные посты выходят в своё время, когда сети подключены и публикация включена.</p></div>
+  <span class="out"><a href="/connect">Подключения</a> · <a href="/logout">Выйти</a></span>
 </header>
 <nav class="tabs">${tab('open', 'Ждут ответа')}${tab('changes', 'Нужна правка')}${tab('approved', 'Одобрено')}${tab('published', 'Опубликовано')}${tab('all', 'Все')}</nav>
 <nav class="tabs">${btab('all', 'Оба бренда')}${btab('bv', 'BlokVolt')}${btab('evo', 'Evolako')}
@@ -197,11 +206,12 @@ function card(r) {
     <div class="meta"><span class="brand b-${esc(r.brand)}">${BRANDS[r.brand] || esc(r.brand)}</span>
       <span>${esc(fmtSlot(r.slot))}</span><span class="stat">${STATUS[r.status] || esc(r.status)}</span>${r.rev > 1 ? `<span>версия ${r.rev}</span>` : ''}</div>
     <h2>${esc(r.topic || r.id)}</h2>
+    <div class="chips">${netChips(r)}</div>
     ${r.url ? `<a class="url" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url.replace(/^https:\/\/(www\.)?/, ''))}</a>` : ''}
     <div class="nets">${tabs}</div>${panes}
     <details class="alt"><summary>Описание картинок (alt)</summary><p><b>Лента:</b> ${esc(r.alt_feed || '—')}</p><p><b>Широкая:</b> ${esc(r.alt_wide || '—')}</p></details>
     ${r.prev_comment ? `<p class="prev"><b>Прошлый комментарий:</b> ${esc(r.prev_comment)}</p>` : ''}
-    <label class="ok"><input type="checkbox" class="appr"${r.status === 'approved' || locked ? ' checked' : ''}${locked ? ' disabled' : ''}> Одобрить</label>
+    <label class="ok"><input type="checkbox" class="appr"${r.status === 'approved' || r.status === 'error' || locked ? ' checked' : ''}${locked ? ' disabled' : ''}> Одобрить</label>
     <textarea class="cmt" rows="2" placeholder="Комментарий: что поправить"${locked ? ' disabled' : ''}>${esc(r.comment || '')}</textarea>
   </div>
 </article>`;
@@ -247,6 +257,15 @@ textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1p
 .bar{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:16px;align-items:center;padding:12px 16px;background:var(--ink);color:var(--bg)}
 .bar button,.box button{font:inherit;font-weight:700;border:0;border-radius:999px;padding:10px 22px;background:var(--blue);color:#fff;cursor:pointer}
 .empty{color:var(--mute);text-align:center;padding:48px 0}
+.card.one{display:block}.card.one h2{margin-top:0}.card ul{padding-left:20px}
+.pill{font-size:13px;font-weight:600;border-radius:999px;padding:2px 10px;background:var(--line);vertical-align:middle}.pill.on{background:var(--ok);color:#fff}
+.flash{background:var(--card);border:1px solid var(--blue);border-radius:12px;padding:12px 16px}
+.grid{display:grid;gap:10px;max-width:520px;margin:12px 0}.grid label{display:grid;gap:4px;font-size:14px;color:var(--mute)}
+.grid input{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.grid button,.card.one form button,.btn{justify-self:start;font:inherit;font-weight:700;border:0;border-radius:999px;padding:9px 18px;background:var(--blue);color:#fff;cursor:pointer;text-decoration:none;display:inline-block}
+.warn{color:var(--warn)}code{font-size:13px;word-break:break-all}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.chipn{font-size:13px;border-radius:8px;padding:2px 8px;background:var(--bg);color:var(--mute);text-decoration:none}
+.chipn.ok{background:var(--ok);color:#fff}.chipn.bad{background:var(--warn);color:#fff}
 .box{max-width:380px;margin:12vh auto;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px}
 .box input{width:100%;font:inherit;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin:12px 0}
 .err{color:var(--warn)}
@@ -276,7 +295,7 @@ function loginPage(msg, status = 200) {
 ${msg ? `<p class="err">${esc(msg)}</p>` : ''}<button type="submit">Войти</button></form></main>`, status);
 }
 
-function page(title, body, status = 200, script = '') {
+export function page(title, body, status = 200, script = '') {
   const nonce = crypto.randomUUID().replace(/-/g, '');
   const html = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${esc(title)}</title>
@@ -298,13 +317,13 @@ function page(title, body, status = 200, script = '') {
 
 // ---------- helpers ----------
 
-function esc(s) {
+export function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 function parse(s, d) { try { return JSON.parse(s); } catch { return d; } }
-function text(s, status = 200) { return new Response(s, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } }); }
-function json(o, status = 200) { return new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
-function redirect(to, cookie) {
+export function text(s, status = 200) { return new Response(s, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } }); }
+export function json(o, status = 200) { return new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
+export function redirect(to, cookie) {
   const h = { location: to, 'cache-control': 'no-store' };
   if (cookie) h['set-cookie'] = cookie;
   return new Response(null, { status: 303, headers: h });

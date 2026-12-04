@@ -17,5 +17,12 @@ migrations_dir = "migrations"
 binding = "MEDIA"
 bucket_name = "soc-pipeline-media"
 
+[vars]
+PUBLIC_BASE = "https://soc-pipeline.mr-smekhov.workers.dev"
+
+# publishing: one due post per run (src/publish.js)
+[triggers]
+crons = ["*/5 * * * *"]
+
 [observability]
 enabled = true

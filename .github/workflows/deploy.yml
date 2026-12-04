@@ -27,7 +27,7 @@ jobs:
           node-version: 22
 
       - name: Check the Worker parses
-        run: node --check src/index.js
+        run: node --check src/index.js && node --check src/publish.js && node test/oauth1.mjs
 
       - name: Database migrations
         run: $WRANGLER d1 migrations apply soc-pipeline --remote
