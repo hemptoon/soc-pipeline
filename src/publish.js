@@ -7,6 +7,10 @@ import { esc, text, redirect, page, NETS, BRANDS } from './index.js';
 const GRAPH = 'https://graph.facebook.com/v23.0';
 const FB_DIALOG = 'https://www.facebook.com/v23.0/dialog/oauth';
 const X_API = 'https://api.x.com';
+const X_AUTHORIZE = 'https://x.com/i/oauth2/authorize';
+// OAuth 2.0 client of the X app «2115592983957651923blokvolt» (pay-per-use balance is on @blokvolt); public client, PKCE
+export const X_CLIENT_ID = 'X0o4Z1FseWdOQ05Ha181aUFDMlM6MTpjaQ';
+const X_SCOPES = 'tweet.read tweet.write users.read media.write offline.access';
 export const DEFAULT_META_APP_ID = '1137932408927121';
 // Facebook Login for Business configuration «soc-pipeline objave» (user token; 6 permissions below), made 04.12.2026
 export const DEFAULT_META_CONFIG_ID = '1687685009808394';
@@ -39,6 +43,7 @@ async function aesKey(env) {
 }
 const b64 = u8 => btoa(String.fromCharCode(...u8));
 const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const b64url = u8 => b64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 export async function putSecret(env, key, obj) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(env), new TextEncoder().encode(JSON.stringify(obj))));
@@ -200,9 +205,60 @@ async function xFetch(env, method, path, consumer, token, { query, oauth, body, 
   return t;
 }
 
+// OAuth 2.0 user token: refreshed when it has less than 5 minutes left (X rotates the refresh token every time)
+async function x2Token(env, brand) {
+  const conn = await getSecret(env, 'x_conn') || {};
+  const acc = conn[brand];
+  if (!acc || acc.kind !== 'oauth2') throw new Error('X ' + BRANDS[brand] + ' не подключён');
+  if (acc.exp - Date.now() > 5 * 60000) return acc;
+  const r = await fetch(xbase(env) + '/2/oauth2/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: acc.refresh, client_id: X_CLIENT_ID }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) throw new Error('X: токен не обновился (' + (j.error_description || j.error || r.status) + '), подключи заново');
+  conn[brand] = { ...acc, access: j.access_token, refresh: j.refresh_token || acc.refresh, exp: Date.now() + (j.expires_in || 7200) * 1000 };
+  await putSecret(env, 'x_conn', conn);
+  return conn[brand];
+}
+
+async function x2Fetch(env, token, path, body) {
+  const init = { method: 'POST', headers: { authorization: 'Bearer ' + token } };
+  if (body instanceof FormData) init.body = body;
+  else { init.body = JSON.stringify(body); init.headers['content-type'] = 'application/json'; }
+  const r = await fetch(xbase(env) + path, init);
+  const t = await r.text();
+  if (!r.ok) {
+    let msg = 'HTTP ' + r.status;
+    try { const j = JSON.parse(t); msg = j.detail || j.title || (j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].detail)) || msg; } catch { /* html */ }
+    console.warn('x2', path, r.status, t.slice(0, 300));
+    throw new Error(msg);
+  }
+  return JSON.parse(t || '{}');
+}
+
+async function publishX2(env, post) {
+  const acc = await x2Token(env, post.brand);
+  const caps = JSON.parse(post.captions || '{}');
+  const obj = await env.MEDIA.get(post.img_wide || post.img_feed);
+  if (!obj) throw new Error('нет картинки в R2');
+  const fd = new FormData();
+  fd.append('media', new Blob([await obj.arrayBuffer()], { type: 'image/jpeg' }), 'post.jpg');
+  fd.append('media_category', 'tweet_image');
+  const up = await x2Fetch(env, acc.access, '/2/media/upload', fd);
+  const mediaId = up.data && up.data.id;
+  if (!mediaId) throw new Error('X не вернул id картинки');
+  if (post.alt_wide) {
+    try { await x2Fetch(env, acc.access, '/2/media/metadata', { id: mediaId, metadata: { alt_text: { text: post.alt_wide.slice(0, 1000) } } }); }
+    catch (e) { console.warn('x alt text:', e.message); }
+  }
+  const tw = await x2Fetch(env, acc.access, '/2/tweets', { text: caps.x || '', media: { media_ids: [mediaId] } });
+  const id = tw.data && tw.data.id;
+  return { id, url: 'https://x.com/' + (acc.screen_name || 'i') + '/status/' + id };
+}
+
 async function publishX(env, post, conn) {
-  const app = await getSecret(env, 'x_app');
   const acc = conn && conn[post.brand];
+  if (acc && acc.kind === 'oauth2') return publishX2(env, post);
+  const app = await getSecret(env, 'x_app');
   if (!app || !acc) throw new Error('X ' + BRANDS[post.brand] + ' не подключён');
   const consumer = { key: app.key, secret: app.secret };
   const token = { token: acc.token, secret: acc.secret };
@@ -348,7 +404,7 @@ ${meta ? `<ul>${row('bv')}${row('evo')}</ul>${meta.other.length ? `<p class="not
 <label>API Key (Consumer Key) ${xApp ? '<small>(сохранён)</small>' : ''}<input name="key" autocomplete="off" placeholder="${xApp ? 'оставь пустым, чтобы не менять' : ''}"></label>
 <label>API Key Secret ${xApp ? '<small>(сохранён)</small>' : ''}<input name="secret" type="password" autocomplete="off"></label>
 <button type="submit">Сохранить</button></form>
-<p class="note">Callback URI для настроек приложения X: <code>${esc(cb)}/connect/x/callback</code>. Перед «подключить» открой x.com под нужным аккаунтом: X подключит тот аккаунт, который сейчас открыт.</p></section>
+<p class="note">Перед «подключить» открой x.com под нужным аккаунтом: X подключит тот аккаунт, который сейчас открыт. Ключи ниже не нужны (вход через OAuth 2.0); они остались для старого способа.</p></section>
 
 <section class="card one"><h2>LinkedIn <span class="pill">ждём одобрения API</span></h2><p class="note">Подключим, когда LinkedIn одобрит заявку «Evolako Objave».</p></section>
 </main>`;
@@ -414,6 +470,41 @@ export async function handleConnect(req, env, url) {
       const miss = Object.keys(BRANDS).filter(b => !out.brands[b]);
       return connectionsPage(env, url, miss.length ? 'Подключено, но не найдены страницы: ' + miss.map(b => BRANDS[b]).join(', ') + '. При входе отметь обе страницы и оба Instagram.' : 'Facebook и Instagram подключены.');
     } catch (e) { return connectionsPage(env, url, 'Meta: ' + e.message); }
+  }
+  if (p === '/connect/x' && url.searchParams.get('v') !== '1') {
+    const brand = url.searchParams.get('brand');
+    if (!BRANDS[brand]) return text('Не найдено', 404);
+    const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+    const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+    const state = crypto.randomUUID();
+    await putSecret(env, 'oauth_x2_pending', { brand, verifier, state, at: Date.now() });
+    const u = new URL(env.X_AUTHORIZE || X_AUTHORIZE);
+    for (const [k, v] of Object.entries({ response_type: 'code', client_id: X_CLIENT_ID, redirect_uri: env.PUBLIC_BASE + '/connect/x/callback',
+      scope: X_SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256' })) u.searchParams.set(k, v);
+    return redirect(u.toString());
+  }
+  if (p === '/connect/x/callback' && (url.searchParams.has('code') || url.searchParams.has('error') && url.searchParams.has('state'))) {
+    const pend = await getSecret(env, 'oauth_x2_pending');
+    await delSetting(env, 'oauth_x2_pending');
+    if (!pend || pend.state !== url.searchParams.get('state') || Date.now() - pend.at > 15 * 60000)
+      return connectionsPage(env, url, 'Вход в X устарел. Нажми «подключить» ещё раз.');
+    if (url.searchParams.get('error')) return connectionsPage(env, url, 'X: ' + (url.searchParams.get('error_description') || url.searchParams.get('error')));
+    try {
+      const r = await fetch(xbase(env) + '/2/oauth2/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'authorization_code', code: url.searchParams.get('code') || '', redirect_uri: env.PUBLIC_BASE + '/connect/x/callback',
+          code_verifier: pend.verifier, client_id: X_CLIENT_ID }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.access_token) {
+        await setSetting(env, 'x_debug', JSON.stringify({ at: new Date().toISOString(), token: r.status, err: j.error, desc: j.error_description }));
+        throw new Error((j.error_description || j.error || 'HTTP ' + r.status));
+      }
+      const me = await fetch(xbase(env) + '/2/users/me', { headers: { authorization: 'Bearer ' + j.access_token } }).then(x => x.json()).catch(() => ({}));
+      const conn = await getSecret(env, 'x_conn') || {};
+      conn[pend.brand] = { kind: 'oauth2', access: j.access_token, refresh: j.refresh_token, exp: Date.now() + (j.expires_in || 7200) * 1000,
+        screen_name: (me.data && me.data.username) || '', at: new Date().toISOString() };
+      await putSecret(env, 'x_conn', conn);
+      return connectionsPage(env, url, 'X ' + BRANDS[pend.brand] + ' подключён: @' + conn[pend.brand].screen_name + '. Проверь, что это нужный аккаунт.');
+    } catch (e) { return connectionsPage(env, url, 'X: ' + e.message); }
   }
   if (p === '/connect/x') {
     const brand = url.searchParams.get('brand');
