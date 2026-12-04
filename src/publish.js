@@ -192,7 +192,9 @@ async function xFetch(env, method, path, consumer, token, { query, oauth, body, 
   const t = await r.text();
   if (!r.ok) {
     let msg = 'HTTP ' + r.status;
-    try { const j = JSON.parse(t); msg = j.detail || j.title || (j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].detail)) || msg; } catch { msg += ' ' + t.slice(0, 160); }
+    try { const j = JSON.parse(t); msg = j.detail || j.title || (j.errors && j.errors[0] && (j.errors[0].message || j.errors[0].detail)) || msg; }
+    catch { if (!/^\s*</.test(t)) msg += ' ' + t.slice(0, 160); }
+    console.warn('x', method, path, r.status, t.slice(0, 300));
     throw new Error(msg);
   }
   return t;
@@ -433,8 +435,14 @@ export async function handleConnect(req, env, url) {
     if (url.searchParams.get('denied')) return connectionsPage(env, url, 'X: доступ не выдан.');
     const app = await getSecret(env, 'x_app');
     try {
-      const t = await xFetch(env, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret },
-        { oauth: { oauth_verifier: url.searchParams.get('oauth_verifier') || '' } });
+      // the verifier goes in the form body (an empty POST makes api.x.com answer 500); api.twitter.com as a fallback host
+      const ver = url.searchParams.get('oauth_verifier') || '';
+      let t;
+      try { t = await xFetch(env, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { form: { oauth_verifier: ver } }); }
+      catch (e1) {
+        if (!/HTTP 5\d\d/.test(e1.message) || env.X_BASE) throw e1;
+        t = await xFetch({ ...env, X_BASE: 'https://api.twitter.com' }, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { form: { oauth_verifier: ver } });
+      }
       const q = new URLSearchParams(t);
       const conn = await getSecret(env, 'x_conn') || {};
       conn[pend.brand] = { token: q.get('oauth_token'), secret: q.get('oauth_token_secret'), screen_name: q.get('screen_name'), at: new Date().toISOString() };
