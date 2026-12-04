@@ -13,6 +13,7 @@ export const DEFAULT_META_CONFIG_ID = '1687685009808394';
 const META_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management',
   'instagram_basic', 'instagram_content_publish'];
 const SPACING_H = 3;        // at most one post per brand and network every 3 hours (spreads a backlog)
+const QUIET = [23, 8];      // no automatic posts from 23:00 to 08:00 Belgrade time (a late backlog waits for the morning)
 const MAX_TRIES = 3;        // per post and network, then it waits for a look on the page
 const RETRY_MIN = 20;       // minutes between tries
 
@@ -240,6 +241,8 @@ export async function runScheduler(env, now = Date.now()) {
 }
 
 async function runLocked(env, now, meta, x, ready) {
+  const h = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Belgrade', hour: '2-digit', hourCycle: 'h23' }).format(new Date(now)));
+  if (h >= QUIET[0] || h < QUIET[1]) return { skipped: 'night' };
   const { results } = await env.DB.prepare("SELECT * FROM posts WHERE status IN ('approved','error') ORDER BY slot, sort").all();
   // last publish time per brand+network (for the spacing)
   const last = {};
@@ -325,7 +328,7 @@ export async function connectionsPage(env, url, msg) {
 <main>
 ${msg ? `<p class="flash">${esc(msg)}</p>` : ''}
 <section class="card one"><h2>Публикация ${on ? '<span class="pill on">включена</span>' : '<span class="pill">выключена</span>'}</h2>
-<p class="note">Когда включена, каждые 5 минут выходит один одобренный пост, у которого наступило время: не чаще одного поста в 3 часа на бренд и сеть. Пропущенные даты догоняются по одному.</p>
+<p class="note">Когда включена, каждые 5 минут выходит один одобренный пост, у которого наступило время: не чаще одного поста в 3 часа на бренд и сеть, ночью (23:00–08:00) ничего не выходит. Пропущенные даты догоняются по одному.</p>
 <form method="post" action="/connect/publishing"><input type="hidden" name="on" value="${on ? '0' : '1'}"><button type="submit">${on ? 'Выключить публикацию' : 'Включить публикацию'}</button></form></section>
 
 <section class="card one"><h2>Instagram и Facebook ${meta ? '<span class="pill on">подключено</span>' : '<span class="pill">не подключено</span>'}</h2>
@@ -343,7 +346,7 @@ ${meta ? `<ul>${row('bv')}${row('evo')}</ul>${meta.other.length ? `<p class="not
 <label>API Key (Consumer Key) ${xApp ? '<small>(сохранён)</small>' : ''}<input name="key" autocomplete="off" placeholder="${xApp ? 'оставь пустым, чтобы не менять' : ''}"></label>
 <label>API Key Secret ${xApp ? '<small>(сохранён)</small>' : ''}<input name="secret" type="password" autocomplete="off"></label>
 <button type="submit">Сохранить</button></form>
-<p class="note">Callback URI для настроек приложения X: <code>${esc(cb)}/connect/x/callback</code>. Перед «подключить» войди в x.com под нужным аккаунтом.</p></section>
+<p class="note">Callback URI для настроек приложения X: <code>${esc(cb)}/connect/x/callback</code>. Перед «подключить» открой x.com под нужным аккаунтом: X подключит тот аккаунт, который сейчас открыт.</p></section>
 
 <section class="card one"><h2>LinkedIn <span class="pill">ждём одобрения API</span></h2><p class="note">Подключим, когда LinkedIn одобрит заявку «Evolako Objave».</p></section>
 </main>`;
@@ -419,7 +422,7 @@ export async function handleConnect(req, env, url) {
       const t = await xFetch(env, 'POST', '/oauth/request_token', app, null, { oauth: { oauth_callback: env.PUBLIC_BASE + '/connect/x/callback' } });
       const q = new URLSearchParams(t);
       await putSecret(env, 'oauth_x_pending', { brand, token: q.get('oauth_token'), secret: q.get('oauth_token_secret'), at: Date.now() });
-      return redirect(xbase(env) + '/oauth/authorize?oauth_token=' + encodeURIComponent(q.get('oauth_token')) + '&force_login=true');
+      return redirect(xbase(env) + '/oauth/authorize?oauth_token=' + encodeURIComponent(q.get('oauth_token')));
     } catch (e) { return connectionsPage(env, url, 'X: ' + e.message); }
   }
   if (p === '/connect/x/callback') {
