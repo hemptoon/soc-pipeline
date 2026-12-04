@@ -435,14 +435,27 @@ export async function handleConnect(req, env, url) {
     if (url.searchParams.get('denied')) return connectionsPage(env, url, 'X: доступ не выдан.');
     const app = await getSecret(env, 'x_app');
     try {
-      // the verifier goes in the form body (an empty POST makes api.x.com answer 500); api.twitter.com as a fallback host
+      // X documents this call as POST oauth/access_token?oauth_token=…&oauth_verifier=… (no signature needed);
+      // a signed request with the verifier is the fallback
       const ver = url.searchParams.get('oauth_verifier') || '';
-      let t;
-      try { t = await xFetch(env, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { form: { oauth_verifier: ver } }); }
-      catch (e1) {
-        if (!/HTTP 5\d\d/.test(e1.message) || env.X_BASE) throw e1;
-        t = await xFetch({ ...env, X_BASE: 'https://api.twitter.com' }, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { form: { oauth_verifier: ver } });
+      const tries = [
+        async () => {
+          const u = xbase(env) + '/oauth/access_token?oauth_token=' + encodeURIComponent(pend.token) + '&oauth_verifier=' + encodeURIComponent(ver);
+          const r = await fetch(u, { method: 'POST' });
+          const body = await r.text();
+          if (!r.ok) throw new Error('plain HTTP ' + r.status + ' ' + body.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 150));
+          return body;
+        },
+        () => xFetch(env, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { query: { oauth_verifier: ver } }),
+        () => xFetch(env, 'POST', '/oauth/access_token', app, { token: pend.token, secret: pend.secret }, { form: { oauth_verifier: ver } }),
+      ];
+      let t, lastErr;
+      const errs = [];
+      for (const f of tries) {
+        try { t = await f(); if (t && t.includes('oauth_token=')) break; errs.push('no token: ' + String(t).slice(0, 120)); t = null; }
+        catch (e) { lastErr = e; errs.push(String(e.message || e).slice(0, 200)); }
       }
+      if (!t) { await setSetting(env, 'x_debug', JSON.stringify({ at: new Date().toISOString(), errs })); throw lastErr || new Error('X не вернул токен'); }
       const q = new URLSearchParams(t);
       const conn = await getSecret(env, 'x_conn') || {};
       conn[pend.brand] = { token: q.get('oauth_token'), secret: q.get('oauth_token_secret'), screen_name: q.get('screen_name'), at: new Date().toISOString() };
