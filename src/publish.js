@@ -8,6 +8,8 @@ const GRAPH = 'https://graph.facebook.com/v23.0';
 const FB_DIALOG = 'https://www.facebook.com/v23.0/dialog/oauth';
 const X_API = 'https://api.x.com';
 export const DEFAULT_META_APP_ID = '1137932408927121';
+// Facebook Login for Business configuration «soc-pipeline objave» (user token; 6 permissions below), made 04.12.2026
+export const DEFAULT_META_CONFIG_ID = '1687685009808394';
 const META_SCOPES = ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'business_management',
   'instagram_basic', 'instagram_content_publish'];
 const SPACING_H = 3;        // at most one post per brand and network every 3 hours (spreads a backlog)
@@ -344,7 +346,10 @@ export async function handleConnect(req, env, url) {
     u.searchParams.set('client_id', app.id);
     u.searchParams.set('redirect_uri', env.PUBLIC_BASE + '/connect/meta/callback');
     u.searchParams.set('state', state);
-    u.searchParams.set('scope', META_SCOPES.join(','));
+    // Business apps log in with a configuration (its permissions); scope stays as a fallback for other app types
+    const cfg = app.config_id || (app.id === DEFAULT_META_APP_ID ? DEFAULT_META_CONFIG_ID : '');
+    if (cfg) { u.searchParams.set('config_id', cfg); u.searchParams.set('override_default_response_type', 'true'); }
+    else u.searchParams.set('scope', META_SCOPES.join(','));
     u.searchParams.set('response_type', 'code');
     return redirect(u.toString());
   }
