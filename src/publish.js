@@ -117,7 +117,7 @@ async function connectMetaWithUserToken(env, userToken) {
   return out;
 }
 
-async function publishMeta(env, post, net, conn) {
+async function publishMeta(env, post, net, conn, state = {}) {
   const a = conn.brands[post.brand];
   if (!a) throw new Error('страница ' + BRANDS[post.brand] + ' не подключена');
   const caps = JSON.parse(post.captions || '{}');
@@ -129,11 +129,24 @@ async function publishMeta(env, post, net, conn) {
     return { id: pid, url: 'https://www.facebook.com/' + pid };
   }
   if (!a.ig_id) throw new Error('к странице ' + a.page_name + ' не привязан Instagram');
-  const params = { image_url: img, caption: caps.ig || '', alt_text: post.alt_feed || '', access_token: a.page_token };
-  let c;
-  try { c = await graph(env, '/' + a.ig_id + '/media', params, 'POST'); }
-  catch (e) { if (/alt_text/i.test(e.message)) { delete params.alt_text; c = await graph(env, '/' + a.ig_id + '/media', params, 'POST'); } else throw e; }
-  const p = await graph(env, '/' + a.ig_id + '/media_publish', { creation_id: c.id, access_token: a.page_token }, 'POST');
+  // Instagram processes the image first: reuse a container from an earlier try (they live 24 h), wait up to ~12 s for it
+  let cid = state.container && state.container_at && Date.now() - Date.parse(state.container_at) < 20 * 3600000 ? state.container : null;
+  if (!cid) {
+    const params = { image_url: img, caption: caps.ig || '', alt_text: post.alt_feed || '', access_token: a.page_token };
+    let c;
+    try { c = await graph(env, '/' + a.ig_id + '/media', params, 'POST'); }
+    catch (e) { if (/alt_text/i.test(e.message)) { delete params.alt_text; c = await graph(env, '/' + a.ig_id + '/media', params, 'POST'); } else throw e; }
+    cid = c.id;
+  }
+  let st = '';
+  for (let i = 0; i < 6; i++) {
+    try { st = (await graph(env, '/' + cid, { fields: 'status_code', access_token: a.page_token })).status_code || ''; } catch { st = ''; }
+    if (st === 'FINISHED' || st === 'ERROR' || st === 'EXPIRED') break;
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  if (st === 'ERROR' || st === 'EXPIRED') { const e = new Error('Instagram не принял картинку (' + st + ')'); throw e; }
+  if (st !== 'FINISHED') { const e = new Error('Instagram ещё обрабатывает картинку, следующая попытка через 20 минут'); e.container = cid; throw e; }
+  const p = await graph(env, '/' + a.ig_id + '/media_publish', { creation_id: cid, access_token: a.page_token }, 'POST');
   let url = '';
   try { url = (await graph(env, '/' + p.id, { fields: 'permalink', access_token: a.page_token })).permalink || ''; } catch { /* link is optional */ }
   return { id: p.id, url };
@@ -260,10 +273,11 @@ async function publishOne(env, post, net, meta, x, now) {
   const nets = JSON.parse(post.networks || '[]');
   const s = pub[net] || {};
   try {
-    const r = net === 'x' ? await publishX(env, post, x) : await publishMeta(env, post, net, meta);
+    const r = net === 'x' ? await publishX(env, post, x) : await publishMeta(env, post, net, meta, s);
     pub[net] = { id: r.id, url: r.url, at: new Date(now).toISOString() };
   } catch (e) {
     pub[net] = { ...s, tries: (s.tries || 0) + 1, last_try: new Date(now).toISOString(), error: String(e.message || e).slice(0, 300) };
+    if (e.container) { pub[net].container = e.container; pub[net].container_at = s.container === e.container ? s.container_at : new Date(now).toISOString(); }
   }
   const done = nets.filter(n => n !== 'li').every(n => pub[n] && pub[n].id);
   const failed = nets.some(n => pub[n] && !pub[n].id && (pub[n].tries || 0) >= MAX_TRIES);
