@@ -37,22 +37,25 @@ def q(v):
     return "'" + str(v).replace("'", "''") + "'"
 
 
-def post_sql(batch, p):
+def post_sql(batch, p, auto):
+    # auto queue: new and reworked posts go straight to the schedule; Andrei takes off what he does not want.
+    fresh = 'approved' if auto else 'draft'
     cols = {
         'id': p['id'], 'batch': batch, 'brand': p['brand'], 'rev': int(p.get('rev', 1)), 'sort': int(p.get('sort', 0)),
         'slot': p.get('slot'), 'topic': p.get('topic'), 'url': p.get('url'), 'template': p.get('template'),
         'img_feed': p.get('img_feed'), 'img_wide': p.get('img_wide'), 'alt_feed': p.get('alt_feed'), 'alt_wide': p.get('alt_wide'),
         'networks': json.dumps(p.get('networks', []), ensure_ascii=False),
         'captions': json.dumps(p.get('captions', {}), ensure_ascii=False),
+        'status': fresh,
         'updated_at': 'NOW',
     }
     names = ', '.join(cols)
     vals = ', '.join("strftime('%Y-%m-%dT%H:%M:%SZ','now')" if v == 'NOW' else q(v) for v in cols.values())
-    upd = ', '.join(f'{k} = excluded.{k}' for k in cols if k not in ('id',))
+    upd = ', '.join(f'{k} = excluded.{k}' for k in cols if k not in ('id', 'status'))
     # A higher rev replaces the content and sends the post back to review; the old comment is kept as prev_comment.
     return (f'INSERT INTO posts ({names}) VALUES ({vals}) ON CONFLICT(id) DO UPDATE SET {upd}, '
             "prev_comment = posts.comment, comment = '', "
-            "status = CASE WHEN posts.status = 'published' THEN 'published' ELSE 'draft' END "
+            f"status = CASE WHEN posts.status = 'published' THEN 'published' ELSE '{fresh}' END "
             'WHERE excluded.rev > posts.rev;')
 
 
@@ -68,6 +71,10 @@ def main():
     key = rows[0]['value']
     print(f'::add-mask::{key}')
     done = {r['name']: r['sha'] for r in query('SELECT name, sha FROM bundles')}
+    # settings.auto_queue = 'off' brings back manual approval; anything else (or no row) means auto queue.
+    aq = query("SELECT value FROM settings WHERE key = 'auto_queue'")
+    auto = not (aq and aq[0]['value'] == 'off')
+    print('auto queue:', 'on' if auto else 'off')
 
     for b in bundles:
         sha = hashlib.sha256(b.read_bytes()).hexdigest()
@@ -90,7 +97,7 @@ def main():
                 key_r2 = f"b/{name}/{img.name}"
                 wr('r2', 'object', 'put', f'{BUCKET}/{key_r2}', '--remote', '--file', str(img),
                    '--content-type', 'image/jpeg', '--cache-control', 'public, max-age=31536000, immutable')
-            sql = [post_sql(name, p) for p in batch['posts']]
+            sql = [post_sql(name, p, auto) for p in batch['posts']]
             sql.append(f"INSERT INTO bundles (name, sha, ingested_at) VALUES ({q(name)}, {q(sha)}, strftime('%Y-%m-%dT%H:%M:%SZ','now')) "
                        'ON CONFLICT(name) DO UPDATE SET sha = excluded.sha, ingested_at = excluded.ingested_at;')
             f = Path(tmp) / 'load.sql'

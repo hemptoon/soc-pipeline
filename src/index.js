@@ -11,7 +11,7 @@ const FAIL_WINDOW = 15 * 60;   // ... within 15 minutes
 export const NETS = { ig: 'Instagram', fb: 'Facebook', x: 'X', li: 'LinkedIn' };
 export const BRANDS = { bv: 'BlokVolt', evo: 'Evolako' };
 const STATUS = {
-  draft: 'Ждёт ответа', approved: 'Одобрено', changes: 'Нужна правка',
+  draft: 'Снят', approved: 'Выйдет', changes: 'Снят, нужна правка',
   published: 'Опубликовано', error: 'Ошибка',
 };
 
@@ -152,38 +152,36 @@ async function saveReview(req, env) {
 }
 
 async function reviewPage(env, url) {
-  const st = url.searchParams.get('s') || 'open';
+  const st = url.searchParams.get('s') || 'queue';
   const br = url.searchParams.get('b') || 'all';
   const { results: all } = await env.DB.prepare('SELECT * FROM posts ORDER BY slot, sort, id').all();
 
-  const counts = { open: 0, approved: 0, changes: 0, published: 0, all: all.length };
-  for (const r of all) {
-    if (r.status === 'draft' || r.status === 'error') counts.open++;
-    else if (counts[r.status] !== undefined) counts[r.status]++;
-  }
-  const rows = all.filter(r =>
-    (br === 'all' || r.brand === br) &&
-    (st === 'all' || (st === 'open' ? (r.status === 'draft' || r.status === 'error') : r.status === st)));
+  // queue = scheduled posts (and failed tries, which the scheduler retries); off = taken off by Andrei
+  const grp = r => r.status === 'approved' || r.status === 'error' ? 'queue' : r.status === 'published' ? 'published' : 'off';
+  const counts = { queue: 0, off: 0, published: 0, all: all.length };
+  for (const r of all) counts[grp(r)]++;
+  const rows = all.filter(r => (br === 'all' || r.brand === br) && (st === 'all' || grp(r) === st));
+  if (st === 'published') rows.reverse();
 
   const tab = (key, label) => `<a class="chip${st === key ? ' on' : ''}" href="?s=${key}&b=${br}">${label} <b>${counts[key]}</b></a>`;
   const btab = (key, label) => `<a class="chip sm${br === key ? ' on' : ''}" href="?s=${st}&b=${key}">${label}</a>`;
 
   const cards = rows.map(card).join('') ||
-    '<p class="empty">Здесь пусто. Новые посты появятся после следующей пачки.</p>';
+    '<p class="empty">Здесь пусто.</p>';
 
   const body = `
 <header class="top">
-  <div class="ttl"><h1>Посты на согласование</h1>
-  <p class="note">Галочка — пост одобрен. Комментарий без галочки — нужна правка. Одобренные посты выходят в своё время, когда сети подключены и публикация включена.</p></div>
+  <div class="ttl"><h1>Очередь постов</h1>
+  <p class="note">Посты выходят сами, в своё время. Не нравится пост — сними галочку «Выйдет» и нажми «Сохранить»; можно написать почему. Снятый пост не выйдет: Claude его переделает или заменит.</p></div>
   <span class="out"><a href="/connect">Подключения</a> · <a href="/logout">Выйти</a></span>
 </header>
 ${url.searchParams.get('m') ? `<p class="flash">${esc(url.searchParams.get('m'))}</p>` : ''}
-<nav class="tabs">${tab('open', 'Ждут ответа')}${tab('changes', 'Нужна правка')}${tab('approved', 'Одобрено')}${tab('published', 'Опубликовано')}${tab('all', 'Все')}</nav>
+<nav class="tabs">${tab('queue', 'Выйдут')}${tab('off', 'Сняты')}${tab('published', 'Опубликовано')}${tab('all', 'Все')}</nav>
 <nav class="tabs">${btab('all', 'Оба бренда')}${btab('bv', 'BlokVolt')}${btab('evo', 'Evolako')}
-  ${rows.some(r => r.status !== 'published') ? '<button type="button" class="chip sm" id="checkAll">Отметить все на экране</button>' : ''}</nav>
+</nav>
 <main id="list">${cards}</main>
 <div class="bar" id="bar" hidden><span id="barTxt"></span><button type="button" id="save">Сохранить</button></div>`;
-  return page('Посты на согласование', body, 200, SCRIPT);
+  return page('Очередь постов', body, 200, SCRIPT);
 }
 
 function card(r) {
@@ -212,8 +210,8 @@ function card(r) {
     <div class="nets">${tabs}</div>${panes}
     <details class="alt"><summary>Описание картинок (alt)</summary><p><b>Лента:</b> ${esc(r.alt_feed || '—')}</p><p><b>Широкая:</b> ${esc(r.alt_wide || '—')}</p></details>
     ${r.prev_comment ? `<p class="prev"><b>Прошлый комментарий:</b> ${esc(r.prev_comment)}</p>` : ''}
-    <label class="ok"><input type="checkbox" class="appr"${r.status === 'approved' || r.status === 'error' || locked ? ' checked' : ''}${locked ? ' disabled' : ''}> Одобрить</label>
-    <textarea class="cmt" rows="2" placeholder="Комментарий: что поправить"${locked ? ' disabled' : ''}>${esc(r.comment || '')}</textarea>
+    <label class="ok"><input type="checkbox" class="appr"${r.status === 'approved' || r.status === 'error' || locked ? ' checked' : ''}${locked ? ' disabled' : ''}> Выйдет</label>
+    <textarea class="cmt" rows="2" placeholder="Если снимаешь: что не так (необязательно)"${locked ? ' disabled' : ''}>${esc(r.comment || '')}</textarea>
   </div>
 </article>`;
 }
@@ -241,11 +239,11 @@ a{color:var(--blue)}h1{font-size:24px;margin:0 0 4px;letter-spacing:-.02em}
 .chip.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}.chip.sm{font-size:14px;padding:5px 12px}.chip b{font-weight:700}
 main{max-width:1180px;margin:16px auto;display:grid;gap:16px}
 .card{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px}
-.card.st-approved{border-color:var(--ok)}.card.st-changes{border-color:var(--warn)}.card.dirty{box-shadow:0 0 0 3px rgba(46,107,255,.35)}
+.card.st-approved{border-color:var(--ok)}.card.st-changes,.card.st-draft{border-color:var(--warn)}.card.dirty{box-shadow:0 0 0 3px rgba(46,107,255,.35)}
 .imgs{display:grid;gap:10px;align-content:start}.imgs img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
 .meta{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;color:var(--mute);font-size:14px}
 .brand{font-weight:700;border-radius:6px;padding:2px 8px}.b-bv{background:var(--lime);color:#0D111A}.b-evo{background:var(--blue);color:#fff}
-.st-approved .stat{color:var(--ok);font-weight:600}.st-changes .stat{color:var(--warn);font-weight:600}
+.st-approved .stat{color:var(--ok);font-weight:600}.st-changes .stat,.st-draft .stat{color:var(--warn);font-weight:600}
 h2{font-size:19px;margin:8px 0 2px;letter-spacing:-.01em}.url{font-size:14px;word-break:break-all}
 .nets{display:flex;gap:6px;margin:12px 0 8px;flex-wrap:wrap}
 .nt{border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:8px;padding:4px 10px;font:inherit;font-size:14px;cursor:pointer}.nt.on{background:var(--ink);color:var(--bg)}
@@ -282,7 +280,6 @@ document.querySelectorAll('.card').forEach(c=>{
   c.querySelectorAll('.nt').forEach(b=>b.addEventListener('click',()=>{c.querySelectorAll('.nt,.cap').forEach(e=>e.classList.toggle('on',e.dataset.n===b.dataset.n));}));
   const a=c.querySelector('.appr'),t=c.querySelector('.cmt');if(a&&!a.disabled){a.addEventListener('change',()=>mark(c));t.addEventListener('input',()=>mark(c));}
 });
-const all=document.getElementById('checkAll');if(all)all.addEventListener('click',()=>{document.querySelectorAll('.card').forEach(c=>{const a=c.querySelector('.appr');if(a&&!a.disabled&&!a.checked&&!c.querySelector('.cmt').value.trim()){a.checked=true;mark(c);}});});
 btn.addEventListener('click',async()=>{btn.disabled=true;txt.textContent='Сохраняю…';
   try{const r=await fetch('/api/review',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({items:[...dirty.values()]})});
     if(!r.ok)throw new Error(r.status);location.reload();}
@@ -291,7 +288,7 @@ window.addEventListener('beforeunload',e=>{if(dirty.size){e.preventDefault();e.r
 `;
 
 function loginPage(msg, status = 200) {
-  return page('Вход', `<main class="box"><h1>Посты на согласование</h1>
+  return page('Вход', `<main class="box"><h1>Очередь постов</h1>
 <form method="post" action="/login"><label for="pw">Пароль</label>
 <input id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
 ${msg ? `<p class="err">${esc(msg)}</p>` : ''}<button type="submit">Войти</button></form></main>`, status);
